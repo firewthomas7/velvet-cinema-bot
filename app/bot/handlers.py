@@ -22,6 +22,7 @@ from app.models.user import User
 MOVIES_BUTTON = "🎬 Movies & Screenings"
 BOOKINGS_BUTTON = "🎟 My Bookings"
 CONTACT_BUTTON = "☎️ Contact"
+SHARE_PHONE_BUTTON = "📱 Share phone number"
 
 
 def main_menu():
@@ -29,6 +30,7 @@ def main_menu():
         [
             [MOVIES_BUTTON],
             [BOOKINGS_BUTTON, CONTACT_BUTTON],
+            [KeyboardButton(SHARE_PHONE_BUTTON, request_contact=True)],
         ],
         resize_keyboard=True,
     )
@@ -94,6 +96,52 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def save_shared_contact(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    message = update.effective_message
+    sender = update.effective_user
+    contact = message.contact if message else None
+
+    if not sender or not contact:
+        return
+
+    # Only accept the sender's own Telegram contact, not a third party's.
+    if contact.user_id and contact.user_id != sender.id:
+        await message.reply_text("Please share your own phone number using the button.")
+        return
+
+    phone = (contact.phone_number or "").strip()
+    if not phone:
+        await message.reply_text("I could not read your phone number. Please try again.")
+        return
+
+    db = SessionLocal()
+    try:
+        customer = db.query(User).filter(User.telegram_id == sender.id).first()
+        if customer is None:
+            customer = User(
+                telegram_id=sender.id,
+                first_name=sender.first_name or "Customer",
+                username=sender.username,
+                phone=phone,
+            )
+            db.add(customer)
+        else:
+            customer.phone = phone
+            customer.first_name = sender.first_name or customer.first_name
+            customer.username = sender.username
+        db.commit()
+    finally:
+        db.close()
+
+    await message.reply_text(
+        "✅ Your phone number has been saved. It is visible only to authorized cinema staff.",
+        reply_markup=main_menu(),
+    )
+
+
 async def movies_menu(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -152,6 +200,9 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
     application.add_handler(CommandHandler("mytickets", mytickets))
+    application.add_handler(
+        MessageHandler(filters.CONTACT, save_shared_contact)
+    )
 
     application.add_handler(
         MessageHandler(
